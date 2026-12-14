@@ -191,6 +191,10 @@ class ShiftReconcileWeekCycleCommand extends Command
             $this->em->remove($shift);
         }
         $this->em->flush();
+        // the time logs of the deleted shifts that are kept (e.g. freed with savings:
+        // shift_id is set to NULL by the database) still point to them in memory, and
+        // the generation would try to save them again
+        $this->em->clear();
 
         foreach (array_keys($days) as $day) {
             $next = (new \DateTime($day))->modify('+1 day')->format('Y-m-d');

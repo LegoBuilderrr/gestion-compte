@@ -7,6 +7,7 @@ use App\Entity\Job;
 use App\Entity\Period;
 use App\Entity\PeriodPosition;
 use App\Entity\Shift;
+use App\Entity\TimeLog;
 use App\Event\ShiftDeletedEvent;
 use App\Tests\Support\Builder\MembershipBuilder;
 use App\Tests\Support\Builder\ShiftBuilder;
@@ -112,6 +113,35 @@ class ShiftReconcileWeekCycleCommandTest extends CommandTestCase
         $this->assertSame([], $this->sentEmails());
     }
 
+    /**
+     * In prod, fixes A had freed their shift of 2027-01-04 with their savings:
+     * the time logs of a deleted shift must not stop the generation.
+     */
+    public function testReplacesAShiftFreedWithSavingsWithNoMail(): void
+    {
+        $freed = $this->aShift($this->positionA, '2027-01-04', null);
+        $this->aTimeLog($freed, $this->fixedA, TimeLog::TYPE_SAVING, -180);
+        $this->aTimeLog($freed, $this->fixedA, TimeLog::TYPE_SHIFT_FREED_SAVING, 180);
+
+        $tester = $this->reconcile(['--date' => '2026-12-13', '--force' => true, '--no-mail' => true]);
+
+        $this->assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        $this->assertSame(['2027-01-04 B fixe ' . $this->fixedB->getId()], $this->shiftsSummary());
+        $this->assertSame([[-180, null], [180, null]], $this->timeLogsOf($this->fixedA), 'the balances do not change');
+    }
+
+    public function testReplacesAShiftWithTheTimeLogOfAnotherMember(): void
+    {
+        $shift = $this->aShift($this->positionA, '2027-01-04', $this->fixedA, true);
+        $this->aTimeLog($shift, $this->fixedB, TimeLog::TYPE_SAVING, -180);
+
+        $tester = $this->reconcile(['--date' => '2026-12-13', '--force' => true]);
+
+        $this->assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        $this->assertSame(['2027-01-04 B fixe ' . $this->fixedB->getId()], $this->shiftsSummary());
+        $this->assertSame([[-180, null]], $this->timeLogsOf($this->fixedB));
+    }
+
     public function testKeepsTheShiftsAMemberBookedThemselves(): void
     {
         $member = $this->aBeneficiary();
@@ -207,6 +237,32 @@ class ShiftReconcileWeekCycleCommandTest extends CommandTestCase
         $shift->setFixe($fixe);
 
         return static::persist($shift);
+    }
+
+    private function aTimeLog(Shift $shift, Beneficiary $beneficiary, int $type, int $time): TimeLog
+    {
+        $log = new TimeLog();
+        $log->setType($type);
+        $log->setTime($time);
+        $log->setMembership($beneficiary->getMembership());
+        $log->setShift($shift);
+        $log->setDescription('test');
+
+        return static::persist($log);
+    }
+
+    /**
+     * @return array<int, array{0: int, 1: null|int}> time and shift id of the time logs of the member, by id
+     */
+    private function timeLogsOf(Beneficiary $beneficiary): array
+    {
+        $em = static::entityManager();
+        $em->clear();
+        $logs = $em->getRepository(TimeLog::class)->findBy(['membership' => $beneficiary->getMembership()->getId()], ['id' => 'ASC']);
+
+        return array_map(static function (TimeLog $log) {
+            return [(int) $log->getTime(), $log->getShift() ? $log->getShift()->getId() : null];
+        }, $logs);
     }
 
     private function aBeneficiary(): Beneficiary
